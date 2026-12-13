@@ -1,16 +1,16 @@
 # Power Builder Custom — Web
 
-The web app includes the preloaded Golf and AB workouts, workout creation and import, set-by-set session logging, and progress history.
+The web app is a local-first workout planner for the Golf and AB templates, custom workouts, reviewable JSON/text imports, multiweek plans, assignments, workout sessions, and progress.
 
 ## Accounts and invitations
 
-Sign-in uses the existing Power Builder Supabase Auth project. Access is invitation-only; there is no public sign-up form. Invite people from Supabase Dashboard → Authentication → Users and send the invite to this app’s URL:
+Sign-in reuses Power Builder's Supabase Auth project. Public sign-up is disabled. Brandon is the app owner and can invite additional members from the Account menu; Cole and invited members use their existing Power Builder credentials. Invitations are checked by an authenticated Supabase Edge Function. The client contains only the publishable key; the service-role key stays in the Edge Function runtime.
 
-`https://blynch6038.github.io/power-builder-custom-web/`
+## Data and sync
 
-The same invited email and password can be used in Power Builder and Power Builder Custom. The iOS app sends password setup/reset links to this web app. Workout data is stored locally in the browser under the signed-in user ID. Cross-device sync and shared progress are not part of this login change.
+The app stores a user-scoped offline copy in the browser and syncs to dedicated `power_custom_*` tables when connected. The database keeps Power Builder Custom data separate from the Power Builder tracker. Row-level security limits access to each member's own workouts and plans, assigned plans, and sessions attached to those assignments. Plan assignments pin an immutable version snapshot. The owner can review completion and set results only for assigned plans.
 
-The browser app uses a Supabase publishable key, which is designed for client-side use. Never add a service-role key to this public repository.
+The PWA caches its shell. Pending workout edits, plans, assignments, session results, and invitations sync on reconnect. Offline progress shows the last cached copy.
 
 ## Run locally
 
@@ -20,8 +20,8 @@ Serve this folder over HTTP—for example:
 python3 -m http.server 8000
 ```
 
-Then open http://localhost:8000. For password links during local development, add the local URL to the Supabase Auth redirect allowlist.
+Then open http://localhost:8000. Add the local URL to the Supabase Auth redirect allowlist if using password setup or invite links locally.
 
 ## Deployment
 
-GitHub Pages publishes the static app through the GitHub Actions workflow in `.github/workflows/static.yml`.
+GitHub Pages publishes the static app through `.github/workflows/static.yml`. Database migrations and the Edge Function source are in `supabase/`.
