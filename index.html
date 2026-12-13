@@ -10,7 +10,8 @@
   <title>Power Builder Custom</title>
 </head>
 <body>
-  <div class="app-shell">
+  <section id="authGate" class="auth-gate"><div class="auth-card"><div class="brand-mark">PB</div><p class="eyebrow">POWER BUILDER CUSTOM</p><div id="authContent"></div></div></section>
+  <div class="app-shell" hidden>
     <aside class="sidebar">
       <a class="brand" href="#today"><span class="brand-mark">PB</span><span>POWER BUILDER<small>CUSTOM</small></span></a>
       <nav id="nav" aria-label="Main navigation">
@@ -30,6 +31,7 @@
     </main>
   </div>
   <dialog id="modal"></dialog>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>
