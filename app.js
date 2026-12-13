@@ -94,15 +94,13 @@ function renderAuth(){
   document.getElementById('authForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),email=f.get('email').trim(),password=f.get('password');authEmail=email;authMessage='';authBusy=true;renderAuth();try{if(reset){const {error}=await supabaseClient.auth.resetPasswordForEmail(email,{redirectTo:authRedirect()});if(error)throw error;authMessage='If the invited account exists, a password link is on its way.'}else{const {error}=await supabaseClient.auth.signInWithPassword({email,password});if(error)throw error}}catch(err){authMessage=err instanceof Error?err.message:'Could not complete sign in.'}finally{authBusy=false;renderAuth()}};
   document.getElementById('toggleAuth').onclick=()=>{authMode=reset?'signin':'reset';authMessage='';renderAuth()};
 }
-async function activateSession(session){
+function activateSession(session){
   if(!session){sessionUser=null;data={workouts:structuredClone(seed),sessions:[],plans:[]};authMode='signin';renderAuth();return}
-  const {data:member,error}=await supabaseClient.from('members').select('user_id').eq('user_id',session.user.id).maybeSingle();
-  if(error||!member){await supabaseClient.auth.signOut();sessionUser=null;authMode='signin';authMessage='This account is not enabled for Power Builder Custom. Ask the app owner to send an invitation.';renderAuth();return}
   sessionUser=session.user;data=load();view='today';render();renderAuth();
 }
 document.getElementById('profileButton').onclick=()=>{showModal('Account','Your workout data is stored separately for this account.',`<p>${esc(sessionUser?.email||'')}</p><div class="form-actions"><button class="button secondary" data-close>Close</button><button class="button" id="signOutButton">Sign out</button></div>`);document.getElementById('signOutButton').onclick=()=>supabaseClient.auth.signOut()};
-supabaseClient.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'||(event==='SIGNED_IN'&&location.hash.includes('type=invite'))){authMode='set-password';renderAuth()}setTimeout(()=>void activateSession(session),0)});
-supabaseClient.auth.getSession().then(({data:{session}})=>{if(location.hash.includes('type=recovery')||location.hash.includes('type=invite'))authMode='set-password';void activateSession(session)});
+supabaseClient.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'||(event==='SIGNED_IN'&&location.hash.includes('type=invite'))){authMode='set-password';renderAuth()}setTimeout(()=>activateSession(session),0)});
+supabaseClient.auth.getSession().then(({data:{session}})=>{if(location.hash.includes('type=recovery')||location.hash.includes('type=invite'))authMode='set-password';activateSession(session)});
 renderAuth();
 document.addEventListener('click',e=>{const v=e.target.closest('[data-view]');if(v){view=v.dataset.view;render();return}const start=e.target.closest('[data-start]');if(start){startWorkout(start.dataset.start);return}const action=e.target.closest('[data-action]')?.dataset.action;if(action==='create')addForm();if(action==='import')importForm();if(e.target.closest('[data-close]'))document.getElementById('modal').close()});
 window.addEventListener('online',render);window.addEventListener('offline',render);if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(()=>{});render();
