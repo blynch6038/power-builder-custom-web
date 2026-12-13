@@ -1,4 +1,11 @@
-const STORE = 'pb-custom-local-v1';
+const STORE = 'pb-custom-local-v1:';
+const SUPABASE_URL = 'https://qfrkiymocabzwwdmomnq.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_rifW_O3CX_xlF7uF48obQQ_bUP-qPC7';
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+let sessionUser = null;
+let authMode = 'signin';
+let authMessage = '';
+let authBusy = false;
 const seed = [
   { id:'golf', name:'Golf Workout', category:'Golf', source:'Preloaded', description:'Strength and rotation for the course.', exercises:[
     {name:'Farmer’s Walk',sets:3,load:50,loadUnit:'lb / hand',distance:50,distanceUnit:'yd',notes:'50 yards total: 25 yards down and back.'},
@@ -25,9 +32,9 @@ const seed = [
     {name:'Thoracic Spine Rotation',sets:3,reps:10,group:'Superset E'},
     {name:'Thread The Needle',sets:3,durationSeconds:15,group:'Superset E'}]}
 ];
-let data = load(); let view='today'; let activeWorkout=null;
-function load(){try{const saved=JSON.parse(localStorage.getItem(STORE));return saved||{workouts:structuredClone(seed),sessions:[],plans:[]}}catch{return {workouts:structuredClone(seed),sessions:[],plans:[]}}}
-function save(){localStorage.setItem(STORE,JSON.stringify(data));const el=document.getElementById('syncText');if(el)el.textContent=navigator.onLine?'Saved on this device':'Offline · changes saved';}
+let data = {workouts:structuredClone(seed),sessions:[],plans:[]}; let view='today'; let activeWorkout=null;
+function load(){try{const saved=JSON.parse(localStorage.getItem(STORE+sessionUser.id));return saved||{workouts:structuredClone(seed),sessions:[],plans:[]}}catch{return {workouts:structuredClone(seed),sessions:[],plans:[]}}}
+function save(){if(!sessionUser)return;localStorage.setItem(STORE+sessionUser.id,JSON.stringify(data));const el=document.getElementById('syncText');if(el)el.textContent=navigator.onLine?'Saved on this device':'Offline · changes saved';}
 function esc(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmtTarget(e){let a=[];if(e.sets)a.push(`${e.sets} sets`);if(e.reps)a.push(`${e.reps} reps${e.side==='each'?' each':''}`);if(e.load!==undefined)a.push(`${e.load} ${e.loadUnit||'lb'}`);if(e.distance!==undefined)a.push(`${e.distance} ${e.distanceUnit||'yd'}`);if(e.durationSeconds!==undefined)a.push(`${e.durationSeconds}s`);if(e.rounds)a.push(`${e.rounds} rounds`);return a.join(' · ')||'Prescription needs review'}
 function duration(w){const n=w.exercises.length;return n<=7?'20–30 min':n<=11?'30–40 min':'35–45 min'}
@@ -72,5 +79,29 @@ function finishWorkout(e){
   save();document.getElementById('modal').close();view='progress';render();toast('Workout saved to history')
 }
 function toast(msg){const t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),2300)}
+function authRedirect(){return new URL('./',window.location.href).toString()}
+function renderAuth(){
+  const gate=document.getElementById('authGate'),shell=document.querySelector('.app-shell'),host=document.getElementById('authContent');
+  if(sessionUser&&authMode!=='set-password'){gate.hidden=true;shell.hidden=false;return}
+  shell.hidden=true;gate.hidden=false;
+  if(authMode==='set-password'){
+    host.innerHTML=`<h1>Set your password</h1><p class="auth-copy">Choose a password for your invited Power Builder Custom account.</p><form id="setPasswordForm"><label>New password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Confirm password<input name="confirm" type="password" minlength="12" autocomplete="new-password" required></label>${authMessage?`<p class="auth-message" role="status">${esc(authMessage)}</p>`:''}<button class="button" ${authBusy?'disabled':''}>${authBusy?'Saving…':'Save password'}</button></form>`;
+    document.getElementById('setPasswordForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),password=f.get('password');authMessage='';if(password.length<12){authMessage='Use at least 12 characters.';renderAuth();return}if(password!==f.get('confirm')){authMessage='Passwords do not match.';renderAuth();return}authBusy=true;renderAuth();const {error}=await supabaseClient.auth.updateUser({password});authBusy=false;if(error){authMessage=error.message;renderAuth();return}authMode='signin';authMessage='Password saved. You can now sign in.';history.replaceState({},'',location.pathname+location.search);renderAuth()};return;
+  }
+  const reset=authMode==='reset';
+  host.innerHTML=`<h1>${reset?'Reset your password':'Welcome back'}</h1><p class="auth-copy">${reset?'We’ll email a secure password link if this invited account exists.':'Sign in with the email and password for your invitation.'}</p><form id="authForm"><label>Email<input name="email" type="email" autocomplete="email" required></label>${reset?'': '<label>Password<input name="password" type="password" autocomplete="current-password" required></label>'}${authMessage?`<p class="auth-message" role="status">${esc(authMessage)}</p>`:''}<button class="button" ${authBusy?'disabled':''}>${authBusy?(reset?'Sending…':'Signing in…'):(reset?'Email me a password link':'Sign in')}</button></form><button class="auth-link" id="toggleAuth">${reset?'Back to sign in':'Forgot or need to set your password?'}</button><small class="auth-foot">Invitation-only access. Ask the app owner to invite you.</small>`;
+  document.getElementById('authForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),email=f.get('email').trim(),password=f.get('password');authMessage='';authBusy=true;renderAuth();try{if(reset){const {error}=await supabaseClient.auth.resetPasswordForEmail(email,{redirectTo:authRedirect()});if(error)throw error;authMessage='If the invited account exists, a password link is on its way.'}else{const {error}=await supabaseClient.auth.signInWithPassword({email,password});if(error)throw error}}catch(err){authMessage=err instanceof Error?err.message:'Could not complete sign in.'}finally{authBusy=false;renderAuth()}};
+  document.getElementById('toggleAuth').onclick=()=>{authMode=reset?'signin':'reset';authMessage='';renderAuth()};
+}
+async function activateSession(session){
+  if(!session){sessionUser=null;data={workouts:structuredClone(seed),sessions:[],plans:[]};authMode='signin';renderAuth();return}
+  const {data:member,error}=await supabaseClient.from('members').select('user_id').eq('user_id',session.user.id).maybeSingle();
+  if(error||!member){await supabaseClient.auth.signOut();sessionUser=null;authMode='signin';authMessage='This account is not enabled for Power Builder Custom. Ask the app owner to send an invitation.';renderAuth();return}
+  sessionUser=session.user;data=load();view='today';render();renderAuth();
+}
+document.getElementById('profileButton').onclick=()=>{showModal('Account','Your workout data is stored separately for this account.',`<p>${esc(sessionUser?.email||'')}</p><div class="form-actions"><button class="button secondary" data-close>Close</button><button class="button" id="signOutButton">Sign out</button></div>`);document.getElementById('signOutButton').onclick=()=>supabaseClient.auth.signOut()};
+supabaseClient.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'||(event==='SIGNED_IN'&&location.hash.includes('type=invite'))){authMode='set-password';renderAuth()}void activateSession(session)});
+supabaseClient.auth.getSession().then(({data:{session}})=>{if(location.hash.includes('type=recovery')||location.hash.includes('type=invite'))authMode='set-password';void activateSession(session)});
+renderAuth();
 document.addEventListener('click',e=>{const v=e.target.closest('[data-view]');if(v){view=v.dataset.view;render();return}const start=e.target.closest('[data-start]');if(start){startWorkout(start.dataset.start);return}const action=e.target.closest('[data-action]')?.dataset.action;if(action==='create')addForm();if(action==='import')importForm();if(e.target.closest('[data-close]'))document.getElementById('modal').close()});
 window.addEventListener('online',render);window.addEventListener('offline',render);if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(()=>{});render();
