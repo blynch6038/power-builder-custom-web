@@ -13,10 +13,12 @@ Power Builder Custom reuses the Power Builder Supabase Auth project but stores i
 
 ## Offline and sync behavior
 
-The web app keeps a user-scoped local copy in local storage. Workout edits, imported plans, assignment requests, workout logs, invitation requests, and paused session entries stay on the device while offline. When connectivity returns, the client sends pending writes using stable UUIDs, then refreshes the permitted cloud rows. The PWA caches the current app shell. Progress while offline is based on the last synced copy.
+The web app keeps a user-scoped local copy in local storage. The iOS app keeps a user-scoped local copy in `UserDefaults`. Workout edits, imported plans, assignment requests, workout logs, invitation requests, and paused session entries stay on the device while offline. When connectivity returns, the client sends pending writes using stable UUIDs, then refreshes the permitted cloud rows. The PWA caches the current app shell. Progress while offline is based on the last synced copy.
 
 Cloud sync uses authenticated Supabase requests and RLS. The publishable key is safe for clients because every table is protected by RLS. The service role key exists only in Edge Function runtime configuration and is never bundled in the app.
 
 ## Deployments
 
-Database changes live in `supabase/migrations`. The current live schema was applied through `202612130003_power_custom_rls_performance.sql`. The invitation function source lives in `supabase/functions/power-custom-invite/` and is deployed to the shared Supabase project.
+Database changes live in `supabase/migrations`. The current live schema was applied through `202612130005_power_custom_foreign_key_indexes.sql`. The invitation function source lives in `supabase/functions/power-custom-invite/` and is deployed to the shared Supabase project.
+
+The owner-check helper is kept in the non-API `power_custom_private` schema. Its execute grant is used by RLS only; PostgREST does not expose that schema.
