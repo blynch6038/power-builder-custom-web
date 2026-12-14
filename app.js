@@ -69,12 +69,28 @@ async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;s
   const remoteDraft=remoteDrafts.sort((a,b)=>Date.parse(b.updated_at||b.started_at)-Date.parse(a.updated_at||a.started_at))[0];
   const localDraft=local.activeSession;
   const timestamp=s=>{const value=s?.updated_at||s?.updatedAt||s?.started_at||s?.startedAt;return value?Date.parse(value)||0:0};
-  const restoreCloudDraft=s=>{const logs=s.results||[];data.activeSession={id:s.id,workoutID:s.workout_snapshot.id,assignmentID:s.assignment_id,workout:s.workout_snapshot,sets:logs.flatMap(r=>r.sets||[]),exerciseNotes:logs.map(r=>r.notes||''),notes:s.notes||'',startedAt:s.started_at,status:s.status,updatedAt:s.updated_at}};
+  const restoreCloudDraft=(s,localDraft=null)=>{
+    const logs=s.results||[],remoteSets=logs.flatMap(r=>r.sets||[]),localSets=localDraft?.sets||[];
+    const localWins=!!localDraft&&(!localDraft.updatedAt||timestamp(localDraft)>=timestamp(s));
+    const sets=Array.from({length:Math.max(remoteSets.length,localSets.length)},(_,i)=>{
+      const remoteSet=remoteSets[i]||{},localSet=localSets[i]||{},merged={...remoteSet};
+      for(const key of new Set([...Object.keys(remoteSet),...Object.keys(localSet)])){
+        if(key==='completed'){merged.completed=!!(remoteSet.completed||localSet.completed);continue}
+        const value=localSet[key],remoteValue=remoteSet[key];
+        if(value!==undefined&&value!==null&&value!==''&&(remoteValue===undefined||remoteValue===null||remoteValue===''||localWins))merged[key]=value;
+      }
+      return merged;
+    });
+    const remoteNotes=logs.map(r=>r.notes||''),localNotes=localDraft?.exerciseNotes||[];
+    const exerciseNotes=Array.from({length:Math.max(remoteNotes.length,localNotes.length)},(_,i)=>localNotes[i]&&(localWins||!remoteNotes[i])?localNotes[i]:remoteNotes[i]||'');
+    const localWorkoutNotes=localDraft?.notes||'';
+    data.activeSession={id:s.id,workoutID:s.workout_snapshot.id,assignmentID:s.assignment_id,workout:s.workout_snapshot,sets,exerciseNotes,notes:localWorkoutNotes&&(localWins||!s.notes)?localWorkoutNotes:s.notes||'',startedAt:s.started_at,status:s.status,updatedAt:s.updated_at};
+  };
   const remoteForLocal=localDraft&&(sessionResult.data||[]).find(s=>s.id===localDraft.id);
   if(remoteForLocal&&timestamp(remoteForLocal)>timestamp(localDraft)){
-    data.activeSession=['paused','in_progress'].includes(remoteForLocal.status)?(restoreCloudDraft(remoteForLocal),data.activeSession):null;
+    data.activeSession=['paused','in_progress'].includes(remoteForLocal.status)?(restoreCloudDraft(remoteForLocal,localDraft),data.activeSession):null;
   }else if(remoteDraft&&(!localDraft||timestamp(remoteDraft)>timestamp(localDraft))){
-    restoreCloudDraft(remoteDraft);
+    restoreCloudDraft(remoteDraft,localDraft);
   }
   const cloudSessions=(sessionResult.data||[]).filter(s=>s.user_id!==sessionUser.id||!['paused','in_progress'].includes(s.status)).map(s=>({id:s.id,userID:s.user_id,assignmentID:s.assignment_id,workout:s.workout_snapshot,results:s.results||[],notes:s.notes,startedAt:s.started_at,completedAt:s.completed_at||s.updated_at,status:s.status}));
   data.sessions=[...cloudSessions,...local.sessions.filter(s=>!cloudSessionIDs.has(s.id))];
