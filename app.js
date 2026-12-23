@@ -58,6 +58,16 @@ async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;s
   const cloudWorkouts=(workoutResult.data||[]).map(row=>({...row.definition,id:row.id,source:row.definition.source||'My workout'}));
   const cloudPlans=(planResult.data||[]).map(row=>({...row.definition,id:row.id,name:row.title,version:row.version,status:'private'}));
   const local=load();
+  const historyAccount=sessionUser.id;
+  try {
+    const originalHistory=await readOriginalHistory(historyAccount);
+    if(sessionUser?.id!==historyAccount)return;
+    data.originalHistory=originalHistory;
+  } catch (error) {
+    if(sessionUser?.id!==historyAccount)return;
+    data.originalHistory=local.originalHistory||[];
+    console.warn('Original Power Builder history refresh unavailable');
+  }
   const ownWorkouts=local.workouts.filter(w=>['golf','abs'].includes(w.id)||w.source==='Preloaded');
   const ownCloudWorkoutIDs=new Set(cloudWorkouts.map(w=>w.id));
   const pendingWorkouts=local.workouts.filter(w=>!['golf','abs'].includes(w.id)&&!ownCloudWorkoutIDs.has(w.id));
@@ -160,6 +170,7 @@ const alternativeGroups=[
   [['Single-Arm Reverse-Grip Cable Pushdown','12-15','lb','each'],['Rope Triceps Pushdown','12-15','lb']],
   [['Landmine Rotational Press','10-12','lb','each'],['Seated Dumbbell Shoulder Press','8-12','lb / hand']],
   [['Incline Dumbbell Triceps Extension','12-15','lb / hand'],['Overhead Cable Triceps Extension','12-15','lb']],
+  [['Chest Supported Row','10-12','lb'],['Chest-Supported Dumbbell Row','10-12','lb / hand']],
   [['Suitcase Carry',null,'lb / hand','each'],["Farmer's Carry",null,'lb / hand']]
 ];
 function exerciseOptions(e){
@@ -184,7 +195,66 @@ function exerciseOptions(e){
 }
 const isDeload=w=>!!w&&/deload/i.test([w.name,w.description,...(w.exercises||[]).map(e=>e.notes)].join(' '));
 const loadUnitKey=e=>String(e.loadUnit||'lb').toLowerCase().replace(/[^a-z]/g,'');
-function weightRecommendation(e,w,sessions,userID){
+
+// Read-only history from the original tracker. Only verified movement/unit aliases are eligible.
+const originalMovements={
+ 'barbell-bench-press':['barbellbenchpress','lb',5], 'barbell-bench-press-volume':['barbellbenchpress','lb',5],
+ 'barbell-back-squat':['barbellbacksquat','lb',5], 'seated-cable-row':['seatedcablerow','lb',0],
+ 'incline-dumbbell-press':['inclinedumbbellpress','lbhand',5], 'lat-pulldown':['latpulldown','lb',0],
+ 'leg-press':['legpress','lb',0], 'leg-extension':['legextension','lb',0], 'seated-leg-curl':['seatedlegcurl','lb',0],
+ 'hack-squat-machine':['hacksquat','lb',0], 'hack-squat':['hacksquat','lb',0], 'trap-bar-deadlift':['trapbardeadlift','lb',5],
+ 'machine-seated-calf-raise':['machineseatedcalfraise','lb',0], 'rope-triceps-pushdown':['ropetricepspushdown','lb',0],
+ 'flat-dumbbell-press':['dumbbellchestpress','lbhand',5], 'dumbbell-chest-press':['dumbbellchestpress','lbhand',5],
+ 'dumbbell-floor-press--sub--dumbbell-press':['dumbbellchestpress','lbhand',5],
+ 'ez-bar-curl':['ezbarcurl','lb',5], 'cable-chest-fly':['cablechestfly','lb',0],
+ 'seated-dumbbell-shoulder-press':['seateddumbbellshoulderpress','lbhand',5],
+ 'chest-supported-row':['chestsupporteddumbbellrow','lbhand',5], 'chest-supported-dumbbell-row':['chestsupporteddumbbellrow','lbhand',5],
+ 'cable-overhead-triceps-extension':['overheadcabletricepsextension','lb',0], 'overhead-cable-triceps-extension':['overheadcabletricepsextension','lb',0],
+ 'cable-crunch':['cablecrunch','lb',0], 'pallof-press':['pallofpress','lb',0],
+ 'farmer-carry':['farmerscarry','lbhand',5], 'farmers-carry':['farmerscarry','lbhand',5],
+ 'dumbbell-romanian-deadlift':['dumbbellromaniandeadlift','lbhand',5]
+};
+const originalDays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+function originalRecommendation(e,w,rows,userID){
+  if(!userID||e.load==null||isDeload(w))return null;
+  const key=movementKey(e.name),unit=loadUnitKey(e);
+  const candidates=(rows||[]).filter(x=>{
+    if(x.user_id?.toLowerCase()!==userID.toLowerCase()||x.done!==true||x.skipped||x.deleted_at||x.week<1||x.week>=10)return false;
+    const actual=x.exercise_id.split('--sub--').at(-1);
+    const mapping=originalMovements[x.exercise_id]||originalMovements[actual];
+    return mapping?.[0]===key&&mapping[1]===unit;
+  });
+  candidates.sort((a,b)=>b.week-a.week||originalDays.indexOf(b.day)-originalDays.indexOf(a.day)||b.set_number-a.set_number||String(b.completed_at||b.updated_at||'').localeCompare(String(a.completed_at||a.updated_at||'')));
+  const last=candidates[0];if(!last)return null;
+  const load=Number(last.weight),reps=Number(last.reps),rpe=Number(last.rpe);
+  if(!(load>0&&reps>0))return null;
+  const mapping=originalMovements[last.exercise_id]||originalMovements[last.exercise_id.split('--sub--').at(-1)];
+  const source='Original Power Builder · Week '+last.week+' '+last.day+' · '+load+' lb × '+reps+(e.distance?' yd':' reps')+(rpe>=1&&rpe<=10?' · RPE '+rpe:'');
+  if(e.distance){
+    if(key!=='farmerscarry'||e.distanceUnit!=='yd'||e.side==='each'||reps!==Number(e.distance))return null;
+    return {amount:load,reason:source+' · Confirm starting load for this distance',manual:true};
+  }
+  const min=Number(String(e.reps||'').match(/^\d+/)?.[0]);if(!min)return null;
+  if(!(rpe>=1&&rpe<=10))return {amount:load,reason:source+' · No recorded RPE; choose a conservative starting load',manual:true};
+  // Adjust for the new higher-repetition range, with capped RIR and no first-session increase.
+  const targetEffort=Math.min(8,Math.max(6,Number(e.rpe)||7));
+  const reserve=Math.min(3,10-rpe),targetReserve=10-targetEffort;
+  const estimate=Math.min(load,load*(30+reps+reserve)/(30+min+targetReserve));
+  const step=mapping[2],amount=step?Math.floor(estimate/step)*step:Math.floor(estimate);
+  if(!(amount>0))return null;
+  return {amount,reason:source+' · '+(step?'Conservative starting estimate for the new rep range':'Starting estimate; round down to an available machine setting'),manual:!step};
+}
+async function readOriginalHistory(userID){
+  const rows=[];
+  for(let offset=0;;offset+=500){
+    const result=await supabaseClient.from('set_logs').select('id,user_id,week,day,exercise_id,set_number,weight,reps,rpe,done,skipped,deleted_at,completed_at,updated_at').eq('user_id',userID).eq('done',true).is('deleted_at',null).lt('week',10).order('id').range(offset,offset+499);
+    if(result.error)throw result.error;
+    const page=result.data||[];rows.push(...page.filter(x=>x.user_id?.toLowerCase()===userID.toLowerCase()));
+    if(page.length<500)return rows;
+  }
+}
+
+function weightRecommendation(e,w,sessions,userID,originalHistory=[]){
   if(e.load==null||isDeload(w))return null;
   const target=String(e.reps||'').match(/\d+/g)?.map(Number)||[];
   if(!target.length&&!e.distance)return null;
@@ -206,7 +276,7 @@ function weightRecommendation(e,w,sessions,userID){
     const reason=reduce?(step?'Consider reducing':'Consider reducing by the smallest available increment'):increase?(step?'Increase':'Increase by the smallest available increment'):'Maintain and build reps';
     return {amount,reason,base:load,manual:!step&&(reduce||increase)};
   }
-  return null;
+  return originalRecommendation(e,w,originalHistory,userID);
 }
 function prepareWorkout(id,assignmentID=null,workout=null){
   const w=workout||data.workouts.find(x=>x.id===id);if(!w)return;
@@ -223,7 +293,7 @@ function prepareWorkout(id,assignmentID=null,workout=null){
 function startWorkout(id,assignmentID=null,assignedWorkout=null){
   const draft=data.activeSession?.workoutID===id&&(data.activeSession?.assignmentID||null)===assignmentID?data.activeSession:null;const w=draft?.workout||assignedWorkout||data.workouts.find(x=>x.id===id);if(!w)return;activeWorkout=structuredClone(w);activeAssignmentID=assignmentID;
   const planned=w.exercises.reduce((sum,e)=>sum+Math.max(1,+e.sets||+e.rounds||1),0);
-  const exercises=w.exercises.map((e,i)=>{const rec=weightRecommendation(e,w,data.sessions,sessionUser?.id);return `<section class="log-exercise" data-log-exercise="${i}"><div class="log-exercise-head"><div><span class="eyebrow">${esc(e.group||`EXERCISE ${String(i+1).padStart(2,'0')}`)}</span><h3>${esc(e.name)}</h3></div><span class="tag">${esc(e.sets||e.rounds||1)} ${e.rounds?'ROUNDS':'SETS'}</span></div><p class="planned-target"><b>Planned</b><span>${esc(fmtTarget(e))}</span></p>${rec?`<p class="hint"><b>Suggested load: ${rec.amount} ${esc(e.loadUnit||'lb')}</b> · ${esc(rec.reason)}${rec.manual?' (last load shown)':''}</p>`:e.load===0?'<p class="hint">Choose a starting load; no recommendation yet.</p>':''}${e.notes?`<p class="hint">${esc(e.notes)}</p>`:''}${Array.from({length:Math.max(1,+e.sets||+e.rounds||1)},(_,n)=>`<div class="set-log-card" data-set-row><div class="set-log-head"><strong>${e.rounds?'Round':'Set'} ${n+1}</strong><label class="done-toggle"><input type="checkbox" data-completed><span>Complete</span></label></div><div class="set-log-fields">${e.reps!==undefined?`<label>Reps<input inputmode="numeric" placeholder="Target ${esc(e.reps)}" data-field="reps"></label>`:''}${e.load!==undefined?`<label>Load · ${esc(e.loadUnit||'lb')}<input inputmode="decimal" placeholder="${rec&&!rec.manual?'Suggested '+rec.amount:e.load>0?'Target '+esc(e.load):'Actual load'}" data-field="load">${rec&&!rec.manual?`<button type="button" class="button secondary small" data-use-load="${rec.amount}">Use ${rec.amount}</button>`:''}</label>`:''}${e.distance!==undefined?`<label>Distance · ${esc(e.distanceUnit||'yd')}<input inputmode="decimal" placeholder="Target ${esc(e.distance)}" data-field="distance"></label>`:''}${e.durationSeconds!==undefined?`<label>Time · sec<input inputmode="numeric" placeholder="Target ${esc(e.durationSeconds)}" data-field="durationSeconds"></label>`:''}<label>RPE · 1–10<select data-field="rpe"><option value="">—</option>${Array.from({length:10},(_,n)=>`<option value="${n+1}">${n+1}</option>`).join('')}</select></label></div></div>`).join('')}<label class="session-note-label">Exercise notes<input placeholder="Add a note for this exercise" data-note></label></section>`}).join('');
+  const exercises=w.exercises.map((e,i)=>{const rec=weightRecommendation(e,w,data.sessions,sessionUser?.id,data.originalHistory||[]);return `<section class="log-exercise" data-log-exercise="${i}"><div class="log-exercise-head"><div><span class="eyebrow">${esc(e.group||`EXERCISE ${String(i+1).padStart(2,'0')}`)}</span><h3>${esc(e.name)}</h3></div><span class="tag">${esc(e.sets||e.rounds||1)} ${e.rounds?'ROUNDS':'SETS'}</span></div><p class="planned-target"><b>Planned</b><span>${esc(fmtTarget(e))}</span></p>${rec?`<p class="hint"><b>${rec.manual?'Reference load':'Suggested load'}: ${rec.amount} ${esc(e.loadUnit||'lb')}</b> · ${esc(rec.reason)}</p>`:e.load===0?'<p class="hint">Choose a starting load; no recommendation yet.</p>':''}${e.notes?`<p class="hint">${esc(e.notes)}</p>`:''}${Array.from({length:Math.max(1,+e.sets||+e.rounds||1)},(_,n)=>`<div class="set-log-card" data-set-row><div class="set-log-head"><strong>${e.rounds?'Round':'Set'} ${n+1}</strong><label class="done-toggle"><input type="checkbox" data-completed><span>Complete</span></label></div><div class="set-log-fields">${e.reps!==undefined?`<label>Reps<input inputmode="numeric" placeholder="Target ${esc(e.reps)}" data-field="reps"></label>`:''}${e.load!==undefined?`<label>Load · ${esc(e.loadUnit||'lb')}<input inputmode="decimal" placeholder="${rec&&!rec.manual?'Suggested '+rec.amount:e.load>0?'Target '+esc(e.load):'Actual load'}" data-field="load">${rec&&!rec.manual?`<button type="button" class="button secondary small" data-use-load="${rec.amount}">Use ${rec.amount}</button>`:''}</label>`:''}${e.distance!==undefined?`<label>Distance · ${esc(e.distanceUnit||'yd')}<input inputmode="decimal" placeholder="Target ${esc(e.distance)}" data-field="distance"></label>`:''}${e.durationSeconds!==undefined?`<label>Time · sec<input inputmode="numeric" placeholder="Target ${esc(e.durationSeconds)}" data-field="durationSeconds"></label>`:''}<label>RPE · 1–10<select data-field="rpe"><option value="">—</option>${Array.from({length:10},(_,n)=>`<option value="${n+1}">${n+1}</option>`).join('')}</select></label></div></div>`).join('')}<label class="session-note-label">Exercise notes<input placeholder="Add a note for this exercise" data-note></label></section>`}).join('');
   showModal(esc(w.name),'Record your actual work set by set. Planned targets stay unchanged.',`<div class="session-summary"><div><b>${planned} planned sets</b><small>${w.exercises.length} exercises · check off each set as you finish</small></div><strong id="sessionProgressCount">0 / ${planned}</strong><div class="bar"><i id="sessionProgressBar" style="width:0%"></i></div></div><form id="sessionForm"><div class="session-exercises">${exercises}</div><label class="session-note-label">Workout notes<textarea name="notes" placeholder="How did the workout feel? Any details to remember?"></textarea></label><div class="form-actions"><button class="button secondary" type="button" id="pauseSession">Pause & save</button><button class="button" type="submit">Finish workout</button></div></form>`);
   const form=document.getElementById('sessionForm');
   if(draft){form.querySelectorAll('[data-set-row]').forEach((row,i)=>{const state=draft.sets?.[i];if(!state)return;row.querySelector('[data-completed]').checked=!!state.completed;row.querySelectorAll('[data-field]').forEach(input=>input.value=state[input.dataset.field]||'')});form.querySelectorAll('[data-note]').forEach((el,i)=>el.value=draft.exerciseNotes?.[i]||'');form.elements.notes.value=draft.notes||'';updateSessionProgress()}
