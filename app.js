@@ -43,21 +43,120 @@ const seed = [
 ];
 let data = {workouts:structuredClone(seed),sessions:[],plans:[]}; let view='today'; let activeWorkout=null; let activeAssignmentID=null;
 function load(){try{const saved=JSON.parse(localStorage.getItem(STORE+sessionUser.id));return saved||{workouts:structuredClone(seed),sessions:[],plans:[],pendingAssignments:[]}}catch{return {workouts:structuredClone(seed),sessions:[],plans:[],pendingAssignments:[]}}}
-function save(){if(!sessionUser)return;localStorage.setItem(STORE+sessionUser.id,JSON.stringify(data));const el=document.getElementById('syncText');if(el)el.textContent=navigator.onLine?'Saved · syncing…':'Offline · changes queued';if(navigator.onLine){clearTimeout(syncTimer);syncTimer=setTimeout(syncCloud,500)}}
-async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;syncBusy=true;try{
+// Definition revisions are account-scoped and persisted atomically with their local data.
+// Dirty records are never discarded just because a cloud record has the same ID.
+function definitionKey(id){return String(id).toLowerCase()}
+function definitionJournal(state){return state.definitionJournal??=( {workouts:{},plans:{}} )}
+function isSeedWorkout(w){return ['golf','abs'].includes(w.id)}
+function sortedJSON(value){if(Array.isArray(value))return '['+value.map(sortedJSON).join(',')+']';if(value&&typeof value==='object')return '{'+Object.keys(value).filter(k=>value[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+sortedJSON(value[k])).join(',')+'}';return JSON.stringify(value)}
+function canonicalDefinition(kind,value){
+  const v={...value,id:definitionKey(value.id)};
+  if(kind==='workouts'){v.source=v.source||'My workout';v.archived=!!v.archived;v.version=v.version||1}
+  else{v.version=v.version||1;delete v.status}
+  return sortedJSON(v)
+}
+function sameDefinition(kind,a,b){return !!a&&!!b&&canonicalDefinition(kind,a)===canonicalDefinition(kind,b)}
+function noteDefinitionEdits(previous,current){
+  const j=definitionJournal(current);
+  for(const kind of ['workouts','plans']){
+    const old=new Map((previous[kind]||[]).map(v=>[definitionKey(v.id),v]));
+    for(const v of current[kind]||[]){
+      if(kind==='workouts'&&isSeedWorkout(v))continue;
+      const id=definitionKey(v.id);
+      if(!sameDefinition(kind,old.get(id),v)){
+        const entry=j[kind][id]??={base:null};
+        entry.dirty=crypto.randomUUID();
+      }
+    }
+  }
+}
+function cloudDefinition(kind,row){
+  return kind==='workouts'?{...row.definition,id:row.id,source:row.definition.source||'My workout',archived:row.archived??!!row.definition.archived}:{...row.definition,id:row.id,name:row.title,version:row.version,status:'private'};
+}
+function reconcileDefinitions(kind,local,rows,journal){
+  const locals=new Map((local||[]).filter(v=>kind!=='workouts'||!isSeedWorkout(v)).map(v=>[definitionKey(v.id),v]));
+  const cloud=new Map(rows.map(row=>[definitionKey(row.id),row]));
+  const merged=kind==='workouts'?(local||[]).filter(isSeedWorkout):[];
+  for(const [id,row] of cloud){
+    const remote=cloudDefinition(kind,row),v=locals.get(id),entry=journal[id];
+    if(v&&sameDefinition(kind,v,remote)){
+      // Also acknowledges an earlier write whose response was lost.
+      journal[id]={base:row.updated_at};merged.push(remote);
+    }else if(v&&(!entry||entry.dirty)){
+      const pending=journal[id]??={base:null,dirty:crypto.randomUUID()};
+      if(pending.base!==row.updated_at)pending.conflict={remote,revision:row.updated_at};
+      else delete pending.conflict;
+      merged.push(v);
+    }else{
+      journal[id]={base:row.updated_at};merged.push(remote);
+    }
+    locals.delete(id);
+  }
+  for(const [id,v] of locals){
+    const entry=journal[id]??={base:null,dirty:crypto.randomUUID()};
+    if(entry.base){entry.conflict={remote:null,revision:null};entry.dirty??=crypto.randomUUID()}
+    else{entry.dirty??=crypto.randomUUID()}
+    merged.push(v);
+  }
+  return merged
+}
+function definitionConflicts(state=data){const j=definitionJournal(state);return ['workouts','plans'].flatMap(kind=>Object.entries(j[kind]).filter(([,v])=>v.conflict).map(([id,v])=>({kind,id,...v,local:(state[kind]||[]).find(d=>definitionKey(d.id)===id)})))}
+function persistAccountData(account){if(sessionUser?.id===account)localStorage.setItem(STORE+account,JSON.stringify(data))}
+async function uploadDefinitions(account){
+  for(const kind of ['workouts','plans']){
+    const table=kind==='workouts'?'power_custom_workouts':'power_custom_plans';
+    const journal=definitionJournal(data)[kind];
+    for(const [id,entry] of Object.entries(journal)){
+      if(sessionUser?.id!==account)return;
+      if(!entry.dirty||entry.conflict)continue;
+      const value=(data[kind]||[]).find(v=>definitionKey(v.id)===id);
+      if(!value)continue;
+      const dirty=entry.dirty,base=entry.base;
+      const updatedAt=new Date(Math.max(Date.now(),Date.parse(base||'')+1||0)).toISOString();
+      const row={id:value.id,owner_id:account,definition:structuredClone(value),archived:kind==='workouts'?!!value.archived:false,updated_at:updatedAt,...(kind==='plans'?{title:value.name,version:value.version||1}:{})};
+      const result=base
+        ?await supabaseClient.from(table).update(row).eq('id',value.id).eq('owner_id',account).eq('updated_at',base).select('id,updated_at')
+        :await supabaseClient.from(table).insert(row).select('id,updated_at');
+      if(sessionUser?.id!==account)return;
+      if(result.error){
+        // Duplicate insert means a remote record may have appeared since the pull.
+        if(result.error.code==='23505'){assignmentSyncRequested=true;continue}
+        throw result.error;
+      }
+      if(!result.data?.length){assignmentSyncRequested=true;continue}
+      const current=definitionJournal(data)[kind][id];
+      if(current){
+        current.base=result.data[0].updated_at??updatedAt;
+        if(current.dirty===dirty){delete current.dirty;delete current.conflict}
+        else assignmentSyncRequested=true; // newer local edit survives the acknowledgement
+      }
+      persistAccountData(account);
+    }
+  }
+}
+function save(){if(!sessionUser)return;noteDefinitionEdits(load(),data);persistAccountData(sessionUser.id);const el=document.getElementById('syncText');if(el)el.textContent=navigator.onLine?'Saved · syncing…':'Offline · changes queued';if(navigator.onLine){if(syncBusy)assignmentSyncRequested=true;clearTimeout(syncTimer);syncTimer=setTimeout(syncCloud,500)}}
+async function readAllCloudRows(makeQuery,orderBy='id'){
+  const rows=[];const pageSize=500;
+  for(let offset=0;;offset+=pageSize){
+    const result=await makeQuery().order(orderBy).range(offset,offset+pageSize-1);
+    if(result.error)return result;
+    const page=result.data||[];rows.push(...page);
+    if(page.length<pageSize)return {data:rows,error:null};
+  }
+}
+async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;const syncAccount=sessionUser.id;syncBusy=true;try{
   const [workoutResult,planResult,sessionResult,assignmentResult,membershipResult]=await Promise.all([
-    supabaseClient.from('power_custom_workouts').select('id,owner_id,definition,archived,updated_at').eq('owner_id',sessionUser.id),
-    supabaseClient.from('power_custom_plans').select('id,owner_id,title,version,definition,archived,updated_at').eq('owner_id',sessionUser.id),
-    supabaseClient.from('power_custom_sessions').select('*').or(`user_id.eq.${sessionUser.id},assignment_id.not.is.null`),
-    supabaseClient.from('power_custom_assignments').select('*'),
+    readAllCloudRows(()=>supabaseClient.from('power_custom_workouts').select('id,owner_id,definition,archived,updated_at').eq('owner_id',syncAccount)),
+    readAllCloudRows(()=>supabaseClient.from('power_custom_plans').select('id,owner_id,title,version,definition,archived,updated_at').eq('owner_id',syncAccount)),
+    readAllCloudRows(()=>supabaseClient.from('power_custom_sessions').select('*').or(`user_id.eq.${syncAccount},assignment_id.not.is.null`)),
+    readAllCloudRows(()=>supabaseClient.from('power_custom_assignments').select('*')),
     supabaseClient.from('power_custom_memberships').select('user_id,email,role').eq('user_id',sessionUser.id).maybeSingle()
   ]);
+  if(sessionUser?.id!==syncAccount)return;
   for(const result of [workoutResult,planResult,sessionResult,assignmentResult,membershipResult])if(result.error)throw result.error;
   if(!membershipResult.data){accountRole='unapproved';membershipMessage='This Power Builder account has not been invited to Power Builder Custom. Ask Brandon for access.';renderAuth();throw new Error(membershipMessage)}membershipMessage='';
   accountRole=membershipResult.data.role;localStorage.setItem(STORE+sessionUser.id+':role',accountRole);
-  if(accountRole==='owner'){const roster=await supabaseClient.from('power_custom_memberships').select('user_id,email,role').order('email');if(!roster.error){memberRoster=roster.data||[];if(!memberRoster.some(m=>m.user_id===membershipResult.data.user_id))memberRoster.unshift(membershipResult.data);localStorage.setItem(STORE+sessionUser.id+':roster',JSON.stringify(memberRoster))}} else {memberRoster=JSON.parse(localStorage.getItem(STORE+sessionUser.id+':roster')||'[]')}
-  const cloudWorkouts=(workoutResult.data||[]).map(row=>({...row.definition,id:row.id,source:row.definition.source||'My workout'}));
-  const cloudPlans=(planResult.data||[]).map(row=>({...row.definition,id:row.id,name:row.title,version:row.version,status:'private'}));
+  if(accountRole==='owner'){const roster=await readAllCloudRows(()=>supabaseClient.from('power_custom_memberships').select('user_id,email,role'),'user_id');if(sessionUser?.id!==syncAccount)return;if(!roster.error){memberRoster=roster.data||[];if(!memberRoster.some(m=>m.user_id===membershipResult.data.user_id))memberRoster.unshift(membershipResult.data);localStorage.setItem(STORE+sessionUser.id+':roster',JSON.stringify(memberRoster))}} else {memberRoster=JSON.parse(localStorage.getItem(STORE+sessionUser.id+':roster')||'[]')}
   let local=load();
   const historyAccount=sessionUser.id;
   try {
@@ -70,11 +169,9 @@ async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;s
     console.warn('Original Power Builder history refresh unavailable');
   }
   local=load(); // capture any finish/cancellation queued during the history request
-  const ownWorkouts=local.workouts.filter(w=>['golf','abs'].includes(w.id)||w.source==='Preloaded');
-  const ownCloudWorkoutIDs=new Set(cloudWorkouts.map(w=>w.id));
-  const pendingWorkouts=local.workouts.filter(w=>!['golf','abs'].includes(w.id)&&!ownCloudWorkoutIDs.has(w.id));
-  data.workouts=[...ownWorkouts,...cloudWorkouts,...pendingWorkouts];
-  const cloudPlanIDs=new Set(cloudPlans.map(p=>p.id));data.plans=[...cloudPlans,...(local.plans||[]).filter(p=>!cloudPlanIDs.has(p.id))];
+  data.definitionJournal=definitionJournal(local);
+  data.workouts=reconcileDefinitions('workouts',local.workouts,workoutResult.data||[],data.definitionJournal.workouts);
+  data.plans=reconcileDefinitions('plans',local.plans,planResult.data||[],data.definitionJournal.plans);
   sharedAssignments=assignmentResult.data||[];localStorage.setItem(STORE+sessionUser.id+':assignments',JSON.stringify(sharedAssignments));
   const cloudSessionIDs=new Set((sessionResult.data||[]).map(s=>s.id));
   const terminalIDs=new Set(local.sessions.filter(s=>!isActiveStatus(s.status)).map(s=>s.id));
@@ -88,7 +185,7 @@ async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;s
     const sets=Array.from({length:Math.max(remoteSets.length,localSets.length)},(_,i)=>{
       const remoteSet=remoteSets[i]||{},localSet=localSets[i]||{},merged={...remoteSet};
       for(const key of new Set([...Object.keys(remoteSet),...Object.keys(localSet)])){
-        if(key==='completed'){merged.completed=!!(remoteSet.completed||localSet.completed);continue}
+        if(key==='completed'){merged.completed=localWins&&typeof localSet.completed==='boolean'?localSet.completed:typeof remoteSet.completed==='boolean'?remoteSet.completed:!!localSet.completed;continue}
         const value=localSet[key],remoteValue=remoteSet[key];
         if(value!==undefined&&value!==null&&value!==''&&(remoteValue===undefined||remoteValue===null||remoteValue===''||localWins))merged[key]=value;
       }
@@ -112,18 +209,16 @@ async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;s
   }
   data.sessions=[...merged.values()].filter(s=>s.userID!==sessionUser.id||!isActiveStatus(s.status));
   lastSyncAt=new Date();localStorage.setItem(STORE+sessionUser.id,JSON.stringify(data));
-  // Upload local-only records, keeping UUIDs stable for retries while offline.
-  const toWorkoutRows=data.workouts.filter(w=>!['golf','abs'].includes(w.id)&&!['Preloaded'].includes(w.source)).map(w=>({id:w.id,owner_id:sessionUser.id,definition:w,archived:!!w.archived,updated_at:new Date().toISOString()}));
-  const pendingPlans=data.plans||[];
-  const toPlanRows=pendingPlans.map(p=>({id:p.id,owner_id:sessionUser.id,title:p.name,version:p.version||1,definition:p,updated_at:new Date().toISOString()}));
+  // Only dirty definitions are uploaded. The previous cloud revision is the update precondition.
+  await uploadDefinitions(syncAccount);
+  if(sessionUser?.id!==syncAccount)return;
   const sessionRows=data.sessions.filter(s=>!s.userID||s.userID===sessionUser.id).map(s=>({session:s,status:s.status||'completed'}));if(data.activeSession)sessionRows.push({session:data.activeSession,status:data.activeSession.status||'paused'});const pendingSessions=sessionRows.map(({session:s,status})=>{const workout=s.workout||local.activeSession?.workout;let results=s.results||[];if(isActiveStatus(status)&&workout){let cursor=0;results=(workout.exercises||[]).map((exercise,i)=>{const count=Math.max(1,+exercise.sets||+exercise.rounds||1),sets=(s.sets||[]).slice(cursor,cursor+count);cursor+=count;return {exercise:exercise.name,target:fmtTarget(exercise),sets,notes:s.exerciseNotes?.[i]||''}})}return {id:s.id,user_id:sessionUser.id,assignment_id:s.assignmentID||null,workout_snapshot:workout,results,notes:s.notes||'',status,started_at:s.startedAt||s.completedAt||new Date().toISOString(),completed_at:status==='completed'?(s.completedAt||new Date().toISOString()):null,updated_at:s.updatedAt||s.completedAt||new Date().toISOString()}});
-  for(const [table,rows] of [['power_custom_workouts',toWorkoutRows],['power_custom_plans',toPlanRows]])if(rows.length){const result=await supabaseClient.from(table).upsert(rows);if(result.error)throw result.error}
   const queued=[...(data.pendingAssignments||[])];
   const accepted=[...sharedAssignments];
   for(const a of queued){
     const hasLogs=data.sessions.some(s=>s.assignmentID===a.id)||data.activeSession?.assignmentID===a.id;
     if(!hasLogs&&accepted.some(b=>b.id!==a.id&&sameActiveAssignment(a,b)))continue;
-    const result=await supabaseClient.from('power_custom_assignments').upsert(a,{onConflict:'id',ignoreDuplicates:true});if(result.error)throw result.error;
+    const result=await supabaseClient.from('power_custom_assignments').upsert(a,{onConflict:'id',ignoreDuplicates:true});if(sessionUser?.id!==syncAccount)return;if(result.error)throw result.error;
     if(!accepted.some(b=>b.id===a.id))accepted.push(a);
   }
   sharedAssignments=accepted;
@@ -132,29 +227,53 @@ async function syncCloud(){if(!sessionUser||!navigator.onLine||syncBusy)return;s
   localStorage.setItem(STORE+sessionUser.id,JSON.stringify(data));
   for(const row of pendingSessions){
     const remote=(sessionResult.data||[]).find(s=>s.id===row.id);
-    if(!remote){const result=await supabaseClient.from('power_custom_sessions').upsert(row,{onConflict:'id',ignoreDuplicates:true});if(result.error)throw result.error;continue;}
+    if(!remote){const result=await supabaseClient.from('power_custom_sessions').upsert(row,{onConflict:'id',ignoreDuplicates:true});if(sessionUser?.id!==syncAccount)return;if(result.error)throw result.error;continue;}
     if(isActiveStatus(row.status)&&!isActiveStatus(remote.status))continue;
     if(row.status===remote.status&&timestamp(row)<=timestamp(remote))continue;
-    let query=supabaseClient.from('power_custom_sessions').update(row).eq('id',row.id).eq('user_id',sessionUser.id);
+    let query=supabaseClient.from('power_custom_sessions').update(row).eq('id',row.id).eq('user_id',syncAccount).eq('updated_at',remote.updated_at);
     if(isActiveStatus(row.status))query=query.in('status',['paused','in_progress']);
-    const result=await query;if(result.error)throw result.error;
+    const result=await query.select('id');if(sessionUser?.id!==syncAccount)return;if(result.error)throw result.error;if(!result.data?.length)assignmentSyncRequested=true;
   }
-  for(const email of data.pendingInvitations||[]){const result=await supabaseClient.functions.invoke('power-custom-invite',{body:{email}});if(result.error)throw result.error}
+  for(const email of data.pendingInvitations||[]){const result=await supabaseClient.functions.invoke('power-custom-invite',{body:{email}});if(sessionUser?.id!==syncAccount)return;if(result.error)throw result.error}
   if(data.pendingInvitations?.length)data.pendingInvitations=[];
-  localStorage.setItem(STORE+sessionUser.id,JSON.stringify(data));document.getElementById('syncText').textContent='Synced · '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});render();
- }catch(error){const el=document.getElementById('syncText');if(el)el.textContent=navigator.onLine?'Sync pending · '+(error.message||'retrying'):'Offline · changes queued';}finally{syncBusy=false;if(assignmentSyncRequested){assignmentSyncRequested=false;setTimeout(syncCloud,0)}}}
+  localStorage.setItem(STORE+sessionUser.id,JSON.stringify(data));const syncText=document.getElementById('syncText');const conflicts=definitionConflicts().length;if(syncText)syncText.textContent=conflicts?conflicts+' definition conflict(s) · review in Account':'Synced · '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});render();
+ }catch(error){if(sessionUser?.id!==syncAccount)return;const el=document.getElementById('syncText');if(el)el.textContent=navigator.onLine?'Sync pending · '+(error.message||'retrying'):'Offline · changes queued';}finally{syncBusy=false;if(assignmentSyncRequested){assignmentSyncRequested=false;setTimeout(syncCloud,0)}}}
 function assignmentParticipants(){return memberRoster.filter(m=>m.role==='member'||(m.role==='owner'&&m.user_id===sessionUser?.id)).sort((a,b)=>Number(b.user_id===sessionUser?.id)-Number(a.user_id===sessionUser?.id)||a.email.localeCompare(b.email))}
 function sameActiveAssignment(a,b){return a.status==='active'&&b.status==='active'&&a.plan_id===b.plan_id&&a.plan_version===b.plan_version&&a.assigned_to===b.assigned_to&&a.starts_on===b.starts_on}
 function queuePlanAssignment(planID,memberID,startDate){const plan=data.plans.find(p=>p.id===planID);if(!plan||accountRole!=='owner'||!assignmentParticipants().some(m=>m.user_id===memberID)||!startDate)return false;const assignment={id:crypto.randomUUID(),plan_id:plan.id,plan_version:plan.version||1,assigned_by:sessionUser.id,assigned_to:memberID,starts_on:startDate,status:'active',plan_snapshot:structuredClone(plan),created_at:new Date().toISOString()};if([...sharedAssignments,...(data.pendingAssignments||[])].some(a=>sameActiveAssignment(a,assignment))){toast('This assignment already exists or is queued');syncCloud();return false}(data.pendingAssignments||=[]).push(assignment);if(syncBusy)assignmentSyncRequested=true;save();toast(navigator.onLine?'Plan assignment queued for sync':'Assignment saved offline; it will sync when you reconnect');return true}
 function queueInvitation(email){if(accountRole!=='owner')return;(data.pendingInvitations||=[]).push(email.trim().toLowerCase());save();toast(navigator.onLine?'Invitation queued for delivery':'Invitation saved offline; it will send when you reconnect')}
-function showAccount(){showModal('Account','Your app data syncs across your devices when online.',`<p>${esc(sessionUser?.email||'')} · ${esc(accountRole==='owner'?'Owner':'Member')}</p>${accountRole==='owner'?'<form id="inviteForm"><label>Invite a user<input name="email" type="email" placeholder="name@example.com" required></label><div class="form-actions"><button class="button">Invite user</button></div></form>':''}<div class="form-actions"><button class="button secondary" data-close>Close</button><button class="button" id="signOutButton">Sign out</button></div>`);if(accountRole==='owner')document.getElementById('inviteForm').onsubmit=e=>{e.preventDefault();const email=new FormData(e.target).get('email');queueInvitation(email);document.getElementById('modal').close()};document.getElementById('signOutButton').onclick=()=>supabaseClient.auth.signOut()}
+function resolveDefinitionConflict(kind,id,choice){
+  const journal=definitionJournal(data)[kind],entry=journal[id];
+  if(!entry?.conflict)return;
+  const {remote,revision}=entry.conflict;
+  if(choice==='local')journal[id]={base:revision,dirty:crypto.randomUUID()};
+  else if(choice==='cloud'){
+    data[kind]=data[kind].filter(v=>definitionKey(v.id)!==id);
+    if(remote){data[kind].push(remote);journal[id]={base:revision}}
+    else delete journal[id];
+  }else return;
+  persistAccountData(sessionUser.id);
+  if(syncBusy)assignmentSyncRequested=true;else if(navigator.onLine)syncCloud();
+}
+function exportDefinitionConflicts(){
+  const file=new Blob([JSON.stringify({exportedAt:new Date().toISOString(),conflicts:definitionConflicts()},null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download='power-builder-custom-conflicts.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function reviewDefinitionConflicts(){
+  const conflicts=definitionConflicts();
+  showModal('Definition conflicts','Local and cloud copies are preserved until you choose which to keep.',
+    conflicts.map((c,i)=>`<section class="log-exercise"><h3>${esc(c.local?.name||c.id)}</h3><p>Cloud copy: ${esc(c.conflict.remote?.name||'Missing')}</p><details><summary>Compare copies</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify({local:c.local,cloud:c.conflict.remote},null,2))}</pre></details><div class="form-actions"><button class="button secondary" data-definition-index="${i}" data-choice="cloud">Use cloud</button><button class="button" data-definition-index="${i}" data-choice="local">Keep local</button></div></section>`).join('')+'<div class="form-actions"><button class="button secondary" id="exportConflicts">Export both copies</button><button class="button secondary" data-close>Close</button></div>');
+  document.getElementById('exportConflicts').onclick=exportDefinitionConflicts;
+  document.querySelectorAll('[data-definition-index]').forEach(b=>b.onclick=()=>{const c=conflicts[Number(b.dataset.definitionIndex)];if(!confirm('Replace the other copy with this choice? Export both copies first if needed.'))return;resolveDefinitionConflict(c.kind,c.id,b.dataset.choice);reviewDefinitionConflicts();render()});
+}
+function showAccount(){showModal('Account','Your app data syncs across your devices when online.',`<p>${esc(sessionUser?.email||'')} · ${esc(accountRole==='owner'?'Owner':'Member')}</p>${accountRole==='owner'?'<form id="inviteForm"><label>Invite a user<input name="email" type="email" placeholder="name@example.com" required></label><div class="form-actions"><button class="button">Invite user</button></div></form>':''}<div class="form-actions"><button class="button secondary" data-close>Close</button><button class="button" id="signOutButton">Sign out</button>${definitionConflicts().length?'<button class="button secondary" id="reviewConflicts">Review conflicts</button>':''}</div>`);if(accountRole==='owner')document.getElementById('inviteForm').onsubmit=e=>{e.preventDefault();const email=new FormData(e.target).get('email');queueInvitation(email);document.getElementById('modal').close()};document.getElementById('signOutButton').onclick=()=>supabaseClient.auth.signOut();const review=document.getElementById('reviewConflicts');if(review)review.onclick=reviewDefinitionConflicts}
 function assignPlanForm(planID){const plan=data.plans.find(p=>p.id===planID);if(!plan)return;if(!assignmentParticipants().length){toast('Participant list is not synced yet');return}showModal('Assign plan',`Assign ${esc(plan.name)} and pin this version for the participant.`, `<form id="assignForm"><label>Participant<select name="member" required>${assignmentParticipants().map(m=>`<option value="${esc(m.user_id)}">${esc(m.user_id===sessionUser?.id?'Myself · '+m.email:m.email)}</option>`).join('')}</select></label><label>Start date<input type="date" name="start" value="${new Date().toISOString().slice(0,10)}" required></label><p class="hint">The participant stays on version ${plan.version||1}; later edits to your plan will not change this assignment.</p><div class="form-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button">Assign plan</button></div></form>`);document.getElementById('assignForm').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);if(queuePlanAssignment(planID,f.get('member'),f.get('start'))){document.getElementById('modal').close();render()}}}
 
 function esc(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmtTarget(e){let a=[];if(e.sets)a.push(`${e.sets} sets`);if(e.rounds)a.push(`${e.rounds} rounds`);if(e.reps)a.push(`${e.reps} reps${e.side==='each'&&!String(e.reps).includes('each')?' each':''}`);if(e.load>0)a.push(`${e.load} ${e.loadUnit||'lb'}`);if(e.distance!==undefined)a.push(`${e.distance} ${e.distanceUnit||'yd'}`);if(e.durationSeconds!==undefined)a.push(`${e.durationSeconds}s`);if(e.tempo)a.push(`tempo ${e.tempo}`);if(e.restSeconds!==undefined)a.push(`${e.restSeconds}s rest`);if(e.rpe!==undefined)a.push(`RPE ${e.rpe}`);return a.join(' · ')||'Prescription needs review'}
 function duration(w){const n=w.exercises.length;return n<=7?'20–30 min':n<=11?'30–40 min':'35–45 min'}
 function card(w){const controls=w.source==='Preloaded'?'':`<button class="button secondary small" data-edit-workout="${esc(w.id)}">Edit</button><button class="button secondary small" data-duplicate-workout="${esc(w.id)}">Copy</button>${w.archived?'':`<button class="button secondary small" data-archive-workout="${esc(w.id)}">Archive</button>`}`;return `<article class="workout-card"><div class="card-top"><span class="tag">${esc(w.category||w.type||'CUSTOM')}</span><span class="tag">${esc(w.archived?'ARCHIVED':w.source||'MY WORKOUT')}</span></div><h3>${esc(w.name)}</h3><p>${esc(w.description||'Custom workout')}</p><div class="card-meta"><span>◈ ${w.exercises.length} exercises</span><span>◷ ${duration(w)}</span></div><div class="card-bottom"><small class="hint">${esc(w.exercises.slice(0,2).map(x=>x.name).join(' · '))}</small>${w.archived?'':`<button class="button small" data-start="${esc(w.id)}">Start</button>`}</div><div class="section-actions">${controls}</div></article>`}
-function render(){document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));const names={today:'Today',workouts:'Workouts',plans:'Plans',progress:'Progress'};document.getElementById('pageTitle').textContent=names[view];document.getElementById('eyebrow').textContent=view==='today'?'YOUR TRAINING':view.toUpperCase();document.getElementById('syncText').textContent=!navigator.onLine?'Offline · changes queued':lastSyncAt?'Synced · '+lastSyncAt.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):'Saved on this device';const c=document.getElementById('content');if(view==='today')c.innerHTML=today();if(view==='workouts')c.innerHTML=workouts();if(view==='plans')c.innerHTML=plans();if(view==='progress')c.innerHTML=progress();}
+function render(){document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));const names={today:'Today',workouts:'Workouts',plans:'Plans',progress:'Progress'};document.getElementById('pageTitle').textContent=names[view];document.getElementById('eyebrow').textContent=view==='today'?'YOUR TRAINING':view.toUpperCase();document.getElementById('syncText').textContent=definitionConflicts().length?definitionConflicts().length+' definition conflict(s) · review in Account':!navigator.onLine?'Offline · changes queued':lastSyncAt?'Synced · '+lastSyncAt.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):'Saved on this device';const c=document.getElementById('content');if(view==='today')c.innerHTML=today();if(view==='workouts')c.innerHTML=workouts();if(view==='plans')c.innerHTML=plans();if(view==='progress')c.innerHTML=progress();}
 function today(){const last=data.sessions.filter(s=>!s.status||s.status==='completed').at(-1);const assigned=sharedAssignments.find(a=>a.assigned_to===sessionUser?.id&&a.status==='active');const assignedPlan=assigned?.plan_snapshot;return `${data.activeSession?`<section class="hero"><div class="hero-copy"><span class="pill">WORKOUT IN PROGRESS</span><h2>Pick up where you paused.</h2><p>${esc(data.activeSession.workout?.name||'Your saved workout')} · unfinished sets are still here.</p><button class="button" data-resume>Resume workout</button><button class="button secondary" data-manage-draft>Finish or cancel workout</button></div></section>`:''}${assigned&&assignedPlan?`<section class="hero"><div class="hero-copy"><span class="pill">ASSIGNED PLAN</span><h2>${esc(assignedPlan.name||'Your training plan')}</h2><p>Version ${assigned.plan_version} · began ${esc(assigned.starts_on)} · ${assignedPlan.weeks?.length||0} weeks</p><button class="button" data-view="plans">View schedule&nbsp; →</button></div></section>`:''}<section class="hero"><div class="hero-copy"><span class="pill">● READY WHEN YOU ARE</span><h2>Build strength for what you love.</h2><p>Your workouts, your schedule. Start with the Golf or AB routine, or build a workout around your own goals.</p><button class="button" data-view="workouts">Browse workouts&nbsp; →</button></div></section><div class="section-head"><div><h2>Pick up a workout</h2><p>Your preloaded routines are ready to go.</p></div><div class="section-actions"><button class="button secondary" data-action="create">＋ Create</button><button class="button secondary" data-action="import">⇧ Import</button></div></div><div class="workout-grid">${data.workouts.slice(0,2).map(card).join('')}</div>${last?`<div class="section-head"><div><h2>Recently completed</h2><p>${new Date(last.completedAt).toLocaleDateString()}</p></div></div>${card({...last.workout,source:'COMPLETED'})}`:''}`}
 function workouts(){return `<div class="section-head"><div><h2>Your workout library</h2><p>Preloaded and personal workouts, saved on this device.</p></div><div class="section-actions"><button class="button secondary" data-action="create">＋ Create workout</button><button class="button secondary" data-action="import">⇧ Import</button></div></div><div class="workout-grid">${data.workouts.map(card).join('')||'<div class="empty-state">No workouts yet. Create one or import a ChatGPT workout.</div>'}</div>`}
 function assignedPlanCard(a){const p=a.plan_snapshot||{};const done=data.sessions.filter(s=>s.assignmentID===a.id&&s.status==='completed').length;let rows='';(p.weeks||[]).forEach((week,wi)=>(week.workouts||[]).forEach(w=>{const payload=esc(JSON.stringify({assignmentID:a.id,workout:w}));rows+='<div class="progress-row"><div><b>Week '+(week.week||wi+1)+' · '+esc(w.day||'Unscheduled')+' · '+esc(w.name)+'</b><br><small>'+(w.exercises?.length||0)+' exercises · '+esc(fmtTarget(w.exercises?.[0]||{}))+'</small></div><button class="button small" data-start-assigned="'+payload+'">Start</button></div>'}));return '<article class="history-card"><div class="progress-row"><div><b>'+esc(p.name||p.title||'Assigned plan')+'</b><br><small>Starts '+esc(a.starts_on)+' · pinned version '+a.plan_version+'</small></div><span class="tag">'+done+' COMPLETED</span></div>'+rows+'</article>'}
@@ -376,7 +495,7 @@ function renderAuth(){
 }
 function activateSession(session){
   if(!session){membershipMessage='';sessionUser=null;data={workouts:structuredClone(seed),sessions:[],plans:[],pendingAssignments:[]};authMode='signin';renderAuth();return}
-  sessionUser=session.user;membershipMessage='';data=load();accountRole=localStorage.getItem(STORE+sessionUser.id+':role')||'member';memberRoster=JSON.parse(localStorage.getItem(STORE+sessionUser.id+':roster')||'[]');sharedAssignments=JSON.parse(localStorage.getItem(STORE+sessionUser.id+':assignments')||'[]');view='today';render();renderAuth();syncCloud();
+  sessionUser=session.user;if(syncBusy)assignmentSyncRequested=true;membershipMessage='';data=load();accountRole=localStorage.getItem(STORE+sessionUser.id+':role')||'member';memberRoster=JSON.parse(localStorage.getItem(STORE+sessionUser.id+':roster')||'[]');sharedAssignments=JSON.parse(localStorage.getItem(STORE+sessionUser.id+':assignments')||'[]');view='today';render();renderAuth();syncCloud();
 }
 document.getElementById('profileButton').onclick=showAccount;
 supabaseClient.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'||(event==='SIGNED_IN'&&location.hash.includes('type=invite'))){authMode='set-password';renderAuth()}setTimeout(()=>activateSession(session),0)});
