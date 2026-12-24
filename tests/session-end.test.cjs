@@ -5,7 +5,7 @@ const workout={id:'golf',name:'Golf',exercises:[{name:'Curl',sets:2},{name:'Row'
 const draft={id:'draft',workoutID:'golf',workout,assignmentID:null,sets:[{completed:true,load:'10'},{completed:false},{completed:true,load:'20'}],exerciseNotes:['first','second'],notes:'saved',status:'paused',startedAt:'2026-12-13T00:00:00Z',updatedAt:'2026-12-13T01:00:00Z'};
 const fixture=()=>({activeSession:structuredClone(draft),sessions:[]});
 const ctx=vm.createContext({data:fixture(),sessionUser:{id:'owner'},syncBusy:false,assignmentSyncRequested:false,structuredClone,save:()=>{},render:()=>{},toast:()=>{},document:{getElementById:()=>({close:()=>{}})}});
-vm.runInContext(src.slice(src.indexOf('function isActiveStatus'),src.indexOf('function prepareWorkout')),ctx);
+vm.runInContext(src.slice(src.indexOf('function actualSetError'),src.indexOf('function definitionKey'))+'\n'+src.slice(src.indexOf('function isActiveStatus'),src.indexOf('function prepareWorkout')),ctx);
 assert.equal(vm.runInContext('concludeDraft(true)',ctx),true);
 assert.equal(ctx.data.activeSession,null);assert.equal(ctx.data.sessions[0].id,'draft');assert.equal(ctx.data.sessions[0].status,'abandoned');
 assert.equal(ctx.data.sessions[0].results[0].sets[0].load,'10');assert.equal(ctx.data.sessions[0].results[1].notes,'second');

@@ -81,3 +81,24 @@ test('newer explicit remote uncompletion is not resurrected by an older local co
   const f=fixture({remoteSessions:[remote],active});await f.sync();
   assert.equal(f.persisted().activeSession.sets[0].completed,false);
 });
+test('backup excludes other members, original history, auth and invitations; JSON round-trip preserves owned data',()=>{
+ const f=fixture();
+ const state={workouts:[initial],plans:[],sessions:[{id:'own',userID:user,notes:'own only'},{id:'other',userID:'other',notes:'private other'},{id:'legacy',notes:'unattributed'}], activeSession:{id:'draft',userID:user,sets:[{load:'12.5'}]},originalHistory:[{id:'original'}],pendingInvitations:['private@example.test'],token:'secret',pendingAssignments:[{id:'self',assigned_to:user,assigned_by:user},{id:'otherassignment',assigned_to:'other',assigned_by:user}],definitionJournal:{workouts:{w1:{dirty:'x'}},plans:{}}};
+ const backup=f.ctx.customBackup(state,user,[]);
+ const restored=JSON.parse(JSON.stringify(backup));
+ assert.equal(restored.sessions.length,1);assert.equal(restored.sessions[0].id,'own');assert.equal(restored.activeSession.sets[0].load,'12.5');
+ assert.equal(restored.pendingAssignments.length,1);assert.equal(restored.definitionJournal.workouts.w1.dirty,'x');assert.equal(restored.excludedLegacySessionCount,1);
+ for(const excluded of ['originalHistory','pendingInvitations','token'])assert.equal(restored[excluded],undefined);
+ assert.ok(!JSON.stringify(restored).includes('private other'));
+});
+test('actual validation preserves zero, decimal loads and distances, blank no-load fields, rejects impossible values',()=>{
+ const f=fixture();
+ for(const valid of [{load:'0',reps:'10',distance:'12.5',rpe:'7.5',durationSeconds:'30.5'},{load:'',rpe:''},{}])assert.equal(f.ctx.actualSetError(valid),null);
+ for(const bad of [{load:'-1'},{reps:'1.5'},{rpe:'0'},{rpe:'11'},{distance:'Infinity'},{duration:'1e3'},{load:'NaN'}])assert.ok(f.ctx.actualSetError(bad));
+});
+test('invalid local draft is retained but not sent to cloud',async()=>{
+ const workout={...initial,exercises:[{name:'Curl',sets:1}]};
+ const active={id:'draft',userID:user,workout,workoutID:workout.id,sets:[{load:'-1',completed:false}],status:'paused',startedAt:stamp,updatedAt:stamp};
+ const f=fixture({active});await f.sync();
+ assert.equal(f.persisted().activeSession.sets[0].load,'-1');assert.equal(f.db.power_custom_sessions.length,0);
+});
