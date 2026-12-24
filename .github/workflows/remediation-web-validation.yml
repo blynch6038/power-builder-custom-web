@@ -1,0 +1,24 @@
+name: Remediation web validation
+on:
+  push:
+    branches:
+      - remediation/data-integrity
+permissions:
+  contents: read
+jobs:
+  fixture-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run Node regression fixtures
+        run: node --test tests/*.test.cjs
+      - name: Install isolated Playwright fixture runner
+        run: npm install --no-save --package-lock=false playwright@1.51.1
+      - name: Install browser for offline smoke test
+        run: npx playwright install --with-deps chromium
+      - name: Test browser using synthetic cache and intercepted requests
+        run: node tests/browser-smoke.cjs
