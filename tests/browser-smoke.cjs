@@ -19,6 +19,8 @@ const {chromium}=require('playwright');const assert=require('node:assert/strict'
  await page.goto('http://localhost/');
  await page.locator('.app-shell').waitFor({state:'visible'});
  assert.equal(await page.locator('#pageTitle').innerText(),'Today');
+ await page.evaluate(()=>{data.sessions.push({id:'foreign-fixture',userID:'another-fixture-user',status:'completed',completedAt:'2026-12-24T18:00:00Z',workout:{id:'foreign',name:'Another member fixture',exercises:[]}});render()});
+ assert.equal(await page.locator('#content').getByText('Another member fixture').count(),0);
  await page.locator('[data-start="golf"]').first().click();
  await page.locator('#prepareForm button[type="submit"], #prepareForm button:not([type])').last().click();
  await page.locator('#sessionForm').waitFor();
