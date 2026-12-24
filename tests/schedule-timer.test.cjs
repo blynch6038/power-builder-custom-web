@@ -1,0 +1,22 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const src=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
+const ctx=vm.createContext({});
+vm.runInContext(src.slice(src.indexOf('function scheduledForDate'),src.indexOf('function todayScheduledHTML'))+src.slice(src.indexOf('function restTimerSeconds'),src.indexOf('function setupRestTimer')),ctx);
+const workout={id:'w',name:'Fixture',day:'Wednesday'};
+const assignment={id:'a',assigned_to:'fixture',starts_on:'2026-12-23',status:'active',plan_snapshot:{weeks:[{week:1,workouts:[workout]},{week:2,workouts:[workout]}]}};
+assert.equal(ctx.scheduledForDate([assignment],'fixture','2026-12-22').length,0);
+assert.equal(ctx.scheduledForDate([assignment],'fixture','2026-12-23')[0].week,1);
+assert.equal(ctx.scheduledForDate([assignment],'fixture','2026-12-30')[0].week,2);
+assert.equal(ctx.scheduledForDate([assignment],'other','2026-12-23').length,0);
+assert.equal(ctx.scheduledForDate([assignment],'fixture','2026-02-30').length,0);
+assert.equal(ctx.restTimerSeconds({deadline:100000,remaining:90},95000),5);
+assert.equal(ctx.restTimerSeconds({deadline:100000,remaining:90},120000),0);
+assert.equal(ctx.restTimerSeconds({deadline:null,remaining:35},120000),35);
+console.log('Scheduled date boundaries and persisted timer deadlines passed.');
+
+vm.runInContext(src.slice(src.indexOf('function calculatePlates'),src.indexOf('function showPlateCalculator')),ctx);
+const exact=ctx.calculatePlates(225,45,[{weight:45,pairs:2}]);assert.equal(exact.total,225);assert.equal(exact.exact,true);
+const limited=ctx.calculatePlates(200,45,[{weight:45,pairs:1},{weight:25,pairs:1}]);assert.equal(limited.total,185);assert.equal(limited.exact,false);
+assert.throws(()=>ctx.calculatePlates(100,120,[]));assert.throws(()=>ctx.calculatePlates(100,45,[{weight:2.5,pairs:-1}]));
+console.log('Plate inventory and closest-achievable totals passed.');
