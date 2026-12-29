@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {stableJSON,verifyBundle,fetchCatalog,loadCatalog,createCatalog} from './catalog-client.mjs';
-const synthetic={release_id:'fixture',contract_version:1,exercises:Array.from({length:1021},(_,i)=>({id:'e'+String(i).padStart(4,'0'),name:'Exercise '+i,family:'fixture',category:'strength',equipment:'fixture',primary:[],secondary:[],tracking:'load_reps',load_basis:'fixture',distance_unit:null,status:i>=1007?'held':i>=377?'manual':'ready',reason:'fixture'})),aliases:[],legacy_map:[],edges:[]};
+const synthetic={release_id:'fixture',contract_version:1,exercises:Array.from({length:1021},(_,i)=>({id:'e'+String(i).padStart(4,'0'),name:'Exercise '+i,family:'fixture',category:'strength',equipment:i===0||i===1?'Cable':i===2||i>=1007?'Barbell':'Dumbbell',primary:i===0||i===1?['triceps']:['quadriceps'],secondary:[],tracking:'load_reps',load_basis:'fixture',distance_unit:null,status:i>=1007?'held':i>=377?'manual':'ready',reason:'fixture'})),aliases:[],legacy_map:[],edges:[]};
 synthetic.aliases=synthetic.exercises.map(e=>({key:e.id,catalog_id:e.id}));
 synthetic.edges=[{from_id:'e0000',to_id:'e0001',decision:'suggested',reason:'fixture',requires_prescription:true},{from_id:'e0000',to_id:'e0377',decision:'conditional',reason:'fixture',requires_prescription:true}];
 const manifest={release_id:'fixture',contract_version:1,state:'published',counts:Object.fromEntries(['exercises','aliases','legacy_map','edges'].map(k=>[k,synthetic[k].length])),snapshot_sha256:createHash('sha256').update(stableJSON(synthetic)).digest('hex')};
@@ -16,6 +16,12 @@ assert.equal(ranges.filter(x=>x[0]==='pb_catalog_exercises').length,3);
 let c=await loadCatalog(opts);
 assert.equal(c.search('').length,1007);
 assert.equal(c.search('e1007').length,0);
+assert.deepEqual(c.equipmentOptions,['Barbell','Cable','Dumbbell']);
+assert.deepEqual(c.browse('','Barbell').map(e=>e.id),['e0002']);
+assert.deepEqual(c.browse('','Cable','triceps').map(e=>e.id),['e0000','e0001']);
+assert.equal(c.browse('','Cable','quadriceps').length,0);
+assert.equal(c.browse('e1007','Barbell').length,0);
+
 assert.equal(c.alternatives('e0000').length,1);
 assert.equal(c.alternatives('e0000',true).length,1);
 assert.equal(createCatalog(synthetic,{product:'original',capabilities:['load_reps']}).search('').length,0);
@@ -29,6 +35,9 @@ enabled=false;assert.equal(await loadCatalog(opts),null);assert.equal(await load
 assert.equal(await loadCatalog({...opts,localEnabled:false}),null);
 if(process.argv[2]){
  const b=JSON.parse(readFileSync(process.argv[2]));const m=JSON.parse(readFileSync(process.argv[3]));await verifyBundle(b,{...m,release_id:b.release_id,contract_version:b.contract_version});
- console.log('PASS exact approved snapshot hash and graph integrity');
+ const live=createCatalog(b,{product:'custom',capabilities:['reps','load_reps','duration','load_distance']});
+ assert.ok(live.equipmentOptions.includes('Barbell'));assert.ok(live.browse('','Barbell').length>0);
+ assert.ok(live.browse('','Barbell').every(e=>e.equipment==='Barbell'&&e.status!=='held'&&live.valid(e)));
+ console.log('PASS exact approved snapshot hash, graph integrity, barbell filter and eligibility');
 }
 console.log('PASS paginated 1021-row fetch, checksum, corrupt/partial download, offline scoped cache, disable, holds, explicit conditional selection, original scope.');

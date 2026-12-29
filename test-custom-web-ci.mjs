@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const root=dirname(fileURLToPath(import.meta.url)), fixture=root;
-const b={release_id:'fixture',contract_version:1,exercises:Array.from({length:1021},(_,i)=>({id:'e'+String(i).padStart(4,'0'),name:i===0?'Cable Tricep Pushdown':i===1?'Rope Triceps Pushdown':i===2?'Single-Arm Reverse-Grip Cable Pushdown':'Fixture movement '+i,family:'fixture',category:'strength',equipment:'fixture',primary:[],secondary:[],tracking:'load_reps',load_basis:'Displayed stack load; fixture',distance_unit:null,status:i>=1007?'held':i>=377?'manual':'ready',reason:'fixture'})),aliases:[],legacy_map:[],edges:[]};
+const b={release_id:'fixture',contract_version:1,exercises:Array.from({length:1021},(_,i)=>({id:'e'+String(i).padStart(4,'0'),name:i===0?'Cable Tricep Pushdown':i===1?'Rope Triceps Pushdown':i===2?'Single-Arm Reverse-Grip Cable Pushdown':'Fixture movement '+i,family:'fixture',category:'strength',equipment:i<=2?'Cable':i===3||i>=1007?'Barbell':'Dumbbell',primary:i<=2?['triceps']:['quadriceps'],secondary:[],tracking:'load_reps',load_basis:'Displayed stack load; fixture',distance_unit:null,status:i>=1007?'held':i>=377?'manual':'ready',reason:'fixture'})),aliases:[],legacy_map:[],edges:[]};
 b.aliases=b.exercises.map(e=>({key:e.name.toLowerCase().replace(/[^a-z0-9]/g,''),catalog_id:e.id})).sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
 b.edges=[{from_id:'e0000',to_id:'e0001',decision:'suggested',reason:'fixture',requires_prescription:true},{from_id:'e0000',to_id:'e0002',decision:'conditional',reason:'fixture',requires_prescription:true}];
 const manifest={release_id:b.release_id,contract_version:1,snapshot_sha256:createHash('sha256').update(stableJSON(b)).digest('hex'),counts:Object.fromEntries(['exercises','aliases','legacy_map','edges'].map(k=>[k,b[k].length])),state:'published'};
@@ -18,7 +18,7 @@ window.supabase={createClient(){const session={user:{id:'fixture-account',email:
 const server=createServer((req,res)=>{const path=req.url==='/'?'index.html':req.url.slice(1).split('?')[0];if(!/^[a-zA-Z0-9._-]+$/.test(path)){res.writeHead(404).end();return}try{const raw=readFileSync(resolve(fixture,path));const ext=path.split('.').at(-1);res.setHeader('Content-Type',({html:'text/html',css:'text/css',js:'application/javascript',mjs:'application/javascript',webmanifest:'application/manifest+json'})[ext]||'application/octet-stream');res.end(raw)}catch{res.writeHead(404).end()}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port;
-const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+const browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.PB_CHROMIUM_PATH?{executablePath:process.env.PB_CHROMIUM_PATH}:{})});
 try{
  const context=await browser.newContext({serviceWorkers:'block'});
  const page=await context.newPage();let errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -26,7 +26,16 @@ try{
  await page.goto(base);await page.waitForFunction(()=>sharedCatalog?.releaseId==='fixture',{},{timeout:15000});
  await page.evaluate(()=>addForm());
  await page.locator('#createForm input[name=name]').fill('Fixture workout');
- const name=page.locator('.ex-name').first();await name.fill('Cable Tricep Pushdown');await name.blur();
+ const name=page.locator('.ex-name').first();
+ await page.locator('.catalog-browser summary').click();
+ await page.locator('.catalog-equipment').selectOption('Barbell');
+ assert.equal(await page.locator('.catalog-matches option').count(),2,'one selectable barbell and placeholder');
+ await page.locator('.catalog-muscle').selectOption('triceps');assert.equal(await page.locator('.catalog-matches option').count(),1);
+ await page.locator('.catalog-muscle').selectOption('');await page.locator('.catalog-equipment').selectOption('Cable');
+ await page.locator('.catalog-matches').selectOption('e0000');
+ assert.equal(await name.inputValue(),'Cable Tricep Pushdown');
+ await page.locator('.catalog-same-equipment').click();assert.equal(await page.locator('.catalog-equipment').inputValue(),'Cable');
+
  await page.locator('.ex-sets').fill('3');await page.locator('.ex-reps').fill('12');await page.locator('.ex-load').fill('30');
  const alt=page.locator('.exercise-row select').filter({has:page.locator('optgroup[label="Suggested"]')});
  assert.equal(await alt.count(),1);

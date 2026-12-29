@@ -69,7 +69,11 @@ export function createCatalog(bundle,{capabilities=[],product='custom',programId
  const resolveLegacy=(type,key,context='')=>ids.get(legacy.get(JSON.stringify([product,type,key,context])));
  const search=q=>{const n=normalize(q);return bundle.exercises.filter(e=>valid(e)&&(normalize(e.name).includes(n)||(aliasById.get(e.id)||[]).some(x=>x.includes(n))))};
  const alternatives=(id,explicit=false)=>valid(ids.get(id))?bundle.edges.filter(x=>x.from_id===id&&valid(ids.get(x.to_id))&&x.decision===(explicit?'conditional':'suggested')).map(x=>({...x,exercise:ids.get(x.to_id)})):[];
- return {releaseId:bundle.release_id,resolve,resolveLegacy,search,alternatives,valid};
+ const available=bundle.exercises.filter(valid);
+ const equipmentOptions=[...new Set(available.map(e=>e.equipment))].sort(compare);
+ const muscleOptions=[...new Set(available.flatMap(e=>e.primary))].sort(compare);
+ const browse=(query='',equipment='',muscle='')=>search(query).filter(e=>(!equipment||e.equipment===equipment)&&(!muscle||e.primary.includes(muscle))).sort((a,b)=>compare(a.name,b.name)||compare(a.id,b.id));
+ return {releaseId:bundle.release_id,resolve,resolveLegacy,search,alternatives,valid,browse,equipmentOptions,muscleOptions};
 }
 // Cache injected by product; keyed by verified account and channel. Explicit live disable
 // clears eligibility, never returns an active cached provider. Failed fetch may use verified cache.
