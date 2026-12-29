@@ -1,5 +1,5 @@
-const CACHE = 'pb-custom-v8';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest'];
+const CACHE = 'pb-custom-catalog-v1';
+const SHELL = ['./', './index.html', './styles.css', './app.js', './catalog-client.mjs', './manifest.webmanifest'];
 const AUTH_BUNDLE = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll([...SHELL, AUTH_BUNDLE]))));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key))))));
