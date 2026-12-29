@@ -1,0 +1,21 @@
+name: Validate Custom catalog web
+on:
+  push:
+    branches: [feature/shared-catalog-rehearsal]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check app.js && node test-catalog-client.mjs
+      - run: npm install --no-save --package-lock=false playwright@1.55.0
+      - run: npx playwright install --with-deps chromium
+      - run: node test-custom-web-ci.mjs
