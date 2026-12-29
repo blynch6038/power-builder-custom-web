@@ -14,6 +14,10 @@ tmp="$(mktemp -d)"
 gateway_pid=
 compose=(docker compose -p "$PB_FIXTURE_PROJECT" -f "$PB_COMPOSE_FILE")
 cleanup(){
+ local status=$?
+ if [ "$status" -ne 0 ]; then
+   "${compose[@]}" logs --tail 50 auth db rest 2>&1 | grep -Ei "error|fatal|panic|SQLSTATE|failed" | cut -c1-600 || true
+ fi
  if [ -n "$gateway_pid" ]; then kill "$gateway_pid" 2>/dev/null || true; fi
  "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
  rm -rf "$tmp"

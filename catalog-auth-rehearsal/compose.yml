@@ -22,7 +22,7 @@ services:
       API_EXTERNAL_URL: http://127.0.0.1:19002/auth/v1
       GOTRUE_SITE_URL: http://127.0.0.1:19002
       GOTRUE_DB_DRIVER: postgres
-      GOTRUE_DB_DATABASE_URL: postgres://postgres:${PB_DB_PASSWORD}@db:5432/pb_auth_fixture
+      GOTRUE_DB_DATABASE_URL: "postgres://postgres:${PB_DB_PASSWORD}@db:5432/pb_auth_fixture?sslmode=disable&options=-csearch_path%3Dauth%2Cpublic%2Cextensions"
       GOTRUE_DB_NAMESPACE: auth
       GOTRUE_JWT_SECRET: ${PB_JWT_SECRET:?generate an ephemeral secret}
       GOTRUE_JWT_AUD: authenticated
