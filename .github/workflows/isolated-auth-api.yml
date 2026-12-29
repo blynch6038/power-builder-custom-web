@@ -1,0 +1,30 @@
+name: Isolated synthetic authentication and API
+on:
+  push:
+    branches: [feature/shared-catalog-rehearsal]
+    paths: ['catalog-auth-rehearsal/**', '.github/workflows/isolated-auth-api.yml']
+permissions:
+  contents: read
+jobs:
+  web-auth:
+    # Standard hosted runner on the PUBLIC web repository, no paid runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: blynch6038/powerbuilding-tracker
+          ref: d32e0afc0745ef9fc22765611b81a94650e531b1
+          path: .auth-original
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Disposable real Auth + PostgREST via actual web catalog clients
+        env:
+          PB_ORIGINAL_ADAPTER: ${{ github.workspace }}/.auth-original/src/catalog-client.mjs
+          PB_CUSTOM_ADAPTER: ${{ github.workspace }}/catalog-client.mjs
+        run: bash catalog-auth-rehearsal/run.sh

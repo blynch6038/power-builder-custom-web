@@ -1,0 +1,49 @@
+# Disposable synthetic test environment; not a deployment configuration.
+services:
+  db:
+    image: postgres:17.11
+    environment:
+      POSTGRES_DB: pb_auth_fixture
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PB_DB_PASSWORD:?generate an ephemeral password}
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U postgres -d pb_auth_fixture"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  auth:
+    image: supabase/gotrue:v2.200.0
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: http://127.0.0.1:19002/auth/v1
+      GOTRUE_SITE_URL: http://127.0.0.1:19002
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:${PB_DB_PASSWORD}@db:5432/pb_auth_fixture
+      GOTRUE_DB_NAMESPACE: auth
+      GOTRUE_JWT_SECRET: ${PB_JWT_SECRET:?generate an ephemeral secret}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+    ports: ["127.0.0.1:19000:9999"]
+  rest:
+    image: postgrest/postgrest:v14.17
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://pb_fixture_api:${PB_API_PASSWORD:?generate an ephemeral password}@db:5432/pb_auth_fixture
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${PB_JWT_SECRET}
+      PGRST_JWT_AUD: authenticated
+      PGRST_DB_MAX_ROWS: 1000
+    ports: ["127.0.0.1:19001:3000"]
