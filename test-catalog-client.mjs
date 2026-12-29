@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {stableJSON,verifyBundle,fetchCatalog,loadCatalog,createCatalog} from './catalog-client.mjs';
+const synthetic={release_id:'fixture',contract_version:1,exercises:Array.from({length:1021},(_,i)=>({id:'e'+String(i).padStart(4,'0'),name:'Exercise '+i,family:'fixture',category:'strength',equipment:'fixture',primary:[],secondary:[],tracking:'load_reps',load_basis:'fixture',distance_unit:null,status:i>=1007?'held':i>=377?'manual':'ready',reason:'fixture'})),aliases:[],legacy_map:[],edges:[]};
+synthetic.aliases=synthetic.exercises.map(e=>({key:e.id,catalog_id:e.id}));
+synthetic.edges=[{from_id:'e0000',to_id:'e0001',decision:'suggested',reason:'fixture',requires_prescription:true},{from_id:'e0000',to_id:'e0377',decision:'conditional',reason:'fixture',requires_prescription:true}];
+const manifest={release_id:'fixture',contract_version:1,state:'published',counts:Object.fromEntries(['exercises','aliases','legacy_map','edges'].map(k=>[k,synthetic[k].length])),snapshot_sha256:createHash('sha256').update(stableJSON(synthetic)).digest('hex')};
+let fail=false,enabled=true,corrupt=false,truncate=false,ranges=[];
+const db={pb_catalog_exercises:synthetic.exercises.map(({id,primary,secondary,...r})=>({catalog_id:id,primary_muscles:primary,secondary_muscles:secondary,...r})),pb_catalog_aliases:synthetic.aliases.map(({key,...r})=>({normalized_alias:key,...r})),pb_catalog_legacy_map:synthetic.legacy_map,pb_catalog_edges:synthetic.edges};
+const client={from(table){return {select(){return this},eq(){return this},order(){return this},async maybeSingle(){return fail?{error:true}:{data:{enabled,active_release:'fixture',min_contract:1}}},async single(){return {data:manifest}},async range(a,b){ranges.push([table,a,b]);let data=structuredClone(db[table].slice(a,b+1));if(truncate&&a===500)data.pop();if(corrupt&&table==='pb_catalog_exercises'&&a===0)data[0].name='wrong';return {data};}}}};
+const cacheMap=new Map,cache={get:k=>cacheMap.get(k),set:(k,x)=>cacheMap.set(k,x)};
+const opts={client,product:'custom',platform:'web',accountId:'fixture-a',cache,localEnabled:true,capabilities:['load_reps']};
+assert.deepEqual((await fetchCatalog(client,'custom','web')).bundle,synthetic);
+assert.equal(ranges.filter(x=>x[0]==='pb_catalog_exercises').length,3);
+let c=await loadCatalog(opts);
+assert.equal(c.search('').length,1007);
+assert.equal(c.search('e1007').length,0);
+assert.equal(c.alternatives('e0000').length,1);
+assert.equal(c.alternatives('e0000',true).length,1);
+assert.equal(createCatalog(synthetic,{product:'original',capabilities:['load_reps']}).search('').length,0);
+assert.equal(createCatalog(synthetic,{product:'original',capabilities:['load_reps'],programIds:new Set(['e0000'])}).search('').length,1);
+assert.equal(await loadCatalog({...opts,accountId:'fixture-b',online:false}),null);
+assert.ok(await loadCatalog({...opts,online:false}));
+fail=true;assert.ok(await loadCatalog(opts));fail=false;
+truncate=true;await assert.rejects(fetchCatalog(client,'custom','web'),/Incomplete/);truncate=false;
+corrupt=true;await assert.rejects(fetchCatalog(client,'custom','web'),/Checksum/);corrupt=false;
+enabled=false;assert.equal(await loadCatalog(opts),null);assert.equal(await loadCatalog({...opts,online:false}),null);
+assert.equal(await loadCatalog({...opts,localEnabled:false}),null);
+if(process.argv[2]){
+ const b=JSON.parse(readFileSync(process.argv[2]));const m=JSON.parse(readFileSync(process.argv[3]));await verifyBundle(b,{...m,release_id:b.release_id,contract_version:b.contract_version});
+ console.log('PASS exact approved snapshot hash and graph integrity');
+}
+console.log('PASS paginated 1021-row fetch, checksum, corrupt/partial download, offline scoped cache, disable, holds, explicit conditional selection, original scope.');
